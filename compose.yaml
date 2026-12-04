@@ -34,7 +34,7 @@ services:
       DB_NAME: ${DB_NAME:-tuition_system}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
-      CLIENT_URL: http://localhost:${APP_PORT:-3000}
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:${APP_PORT:-3000}}
     volumes:
       - uploads:/app/uploads
     depends_on:

@@ -1,69 +1,123 @@
-// CD pipeline: pull the images CI pushed to Docker Hub -> deploy -> verify
+// CD pipeline (runs automatically after CI):
+// Terraform creates/updates the Azure VM -> Ansible deploys the Docker Hub images -> smoke test
 pipeline {
     agent { label 'rootless-docker' }
 
     options {
         timestamps()
         disableConcurrentBuilds()
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 45, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '15'))
     }
 
     parameters {
         string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Docker image tag to deploy (CI build number)')
+        booleanParam(name: 'DESTROY', defaultValue: false, description: 'Tick to DELETE the Azure VM and everything in it')
     }
 
     environment {
-        DOCKERHUB         = credentials('dockerhub-creds')   // gives DOCKERHUB_USR and DOCKERHUB_PSW
+        DOCKERHUB         = credentials('dockerhub-creds')       // DOCKERHUB_USR / DOCKERHUB_PSW
+        AZURE_SP          = credentials('azure-sp')              // AZURE_SP_USR = appId, AZURE_SP_PSW = password
+        ARM_TENANT_ID     = credentials('azure-tenant-id')
+        ARM_SUBSCRIPTION_ID = credentials('azure-subscription-id')
         ENV_CREDENTIAL_ID = 'tuition-system-env'
-        PROD_PROJECT      = 'tuition-system'
-        COMPOSE_ANSI      = 'never'
+        TF_IN_AUTOMATION  = 'true'
+        ANSIBLE_HOST_KEY_CHECKING = 'False'
+        ANSIBLE_FORCE_COLOR = 'false'
     }
 
     stages {
         stage('Checkout') {
             steps {
                 checkout scm
-                withCredentials([file(credentialsId: env.ENV_CREDENTIAL_ID, variable: 'ENV_FILE')]) {
-                    sh 'install -m 600 "$ENV_FILE" .env'
-                }
             }
         }
 
-        stage('Pull Images') {
+        stage('Install Tools') {
             steps {
                 sh '''
-                    echo "Deploying tag: $IMAGE_TAG"
-                    docker compose -p "$PROD_PROJECT" pull backend frontend
-                    docker compose -p "$PROD_PROJECT" pull mysql
+                    export PATH="$HOME/bin:$HOME/ansible-venv/bin:$HOME/.local/bin:$PATH"
+                    mkdir -p "$HOME/bin" "$HOME/tfstate"
+                    if ! command -v terraform >/dev/null; then
+                        echo "Installing Terraform..."
+                        curl -fsSL -o /tmp/terraform.zip https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
+                        python3 -c "import zipfile; zipfile.ZipFile('/tmp/terraform.zip').extractall('$HOME/bin')"
+                        chmod +x "$HOME/bin/terraform"
+                    fi
+                    if ! command -v ansible-playbook >/dev/null; then
+                        echo "Installing Ansible..."
+                        (python3 -m venv "$HOME/ansible-venv" && "$HOME/ansible-venv/bin/pip" install -q ansible) \
+                          || python3 -m pip install --user --break-system-packages -q ansible
+                    fi
+                    terraform -version | head -1
+                    ansible-playbook --version | head -1
                 '''
             }
         }
 
-        stage('Deploy') {
+        stage('Terraform - Azure VM') {
             steps {
-                sh 'docker compose -p "$PROD_PROJECT" up -d --no-build --remove-orphans --wait --wait-timeout 180'
+                withCredentials([sshUserPrivateKey(credentialsId: 'azure-vm-ssh', keyFileVariable: 'SSH_KEY')]) {
+                    sh '''
+                    export PATH="$HOME/bin:$HOME/ansible-venv/bin:$HOME/.local/bin:$PATH"
+                        export ARM_CLIENT_ID="$AZURE_SP_USR" ARM_CLIENT_SECRET="$AZURE_SP_PSW"
+                        cd terraform
+                        ssh-keygen -y -f "$SSH_KEY" > id_rsa.pub
+                        terraform init -input=false -backend-config="path=$HOME/tfstate/tuition-system.tfstate"
+                        if [ "$DESTROY" = "true" ]; then
+                            terraform destroy -auto-approve -input=false
+                        else
+                            terraform apply -auto-approve -input=false
+                        fi
+                    '''
+                }
+            }
+        }
+
+        stage('Ansible - Deploy App') {
+            when { expression { !params.DESTROY } }
+            steps {
+                withCredentials([
+                    file(credentialsId: env.ENV_CREDENTIAL_ID, variable: 'ENV_FILE'),
+                    sshUserPrivateKey(credentialsId: 'azure-vm-ssh', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER')
+                ]) {
+                    sh '''
+                    export PATH="$HOME/bin:$HOME/ansible-venv/bin:$HOME/.local/bin:$PATH"
+                        install -m 600 "$ENV_FILE" .env
+                        VM_IP=$(terraform -chdir=terraform output -raw public_ip)
+                        VM_FQDN=$(terraform -chdir=terraform output -raw fqdn)
+                        printf "[web]\\n%s ansible_user=%s\\n" "$VM_IP" "$SSH_USER" > ansible/inventory.ini
+                        cat ansible/inventory.ini
+
+                        ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+                          --private-key "$SSH_KEY" \
+                          -e "repo_dir=$WORKSPACE" \
+                          -e "dockerhub_user=$DOCKERHUB_USR" \
+                          -e "image_tag=$IMAGE_TAG" \
+                          -e "app_url=http://$VM_FQDN"
+                    '''
+                }
             }
         }
 
         stage('Verify') {
+            when { expression { !params.DESTROY } }
             steps {
                 sh '''
-                    docker compose -p "$PROD_PROJECT" ps
-                    APP_PORT=$(grep -E '^APP_PORT=' .env | cut -d= -f2)
-                    bash scripts/smoke-test.sh "http://localhost:${APP_PORT:-3000}"
+                    export PATH="$HOME/bin:$HOME/ansible-venv/bin:$HOME/.local/bin:$PATH"
+                    VM_FQDN=$(terraform -chdir=terraform output -raw fqdn)
+                    bash scripts/smoke-test.sh "http://$VM_FQDN"
+                    echo "=============================================="
+                    echo " TuitionHub is live:  http://$VM_FQDN"
+                    echo "=============================================="
                 '''
             }
         }
     }
 
     post {
-        success { echo "Deployed tag ${params.IMAGE_TAG}. Open http://localhost:3000" }
-        failure {
-            sh 'docker compose -p "$PROD_PROJECT" logs --tail=100 || true'
-        }
         cleanup {
-            sh 'rm -f .env'
+            sh 'rm -f .env ansible/inventory.ini terraform/id_rsa.pub'
         }
     }
 }

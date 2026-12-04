@@ -9,6 +9,11 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '15'))
     }
 
+    // Fully automatic: Jenkins checks GitHub every 2 minutes and builds on any new commit
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
     environment {
         DOCKERHUB         = credentials('dockerhub-creds')   // gives DOCKERHUB_USR and DOCKERHUB_PSW
         ENV_CREDENTIAL_ID = 'tuition-system-env'

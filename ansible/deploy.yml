@@ -1,0 +1,87 @@
+# Installs Docker on the Azure VM and runs TuitionHub from the Docker Hub images.
+# Variables passed by Jenkinsfile-cd: repo_dir, dockerhub_user, image_tag, app_url
+- name: Deploy TuitionHub to Azure VM
+  hosts: web
+  become: true
+  gather_facts: false
+
+  vars:
+    app_dir: /opt/tuition-system
+
+  tasks:
+    - name: Wait until the VM accepts SSH
+      wait_for_connection:
+        timeout: 600
+
+    - name: Wait for cloud-init / apt to finish
+      command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker and the Compose plugin
+      apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+      register: apt_result
+      retries: 5
+      delay: 20
+      until: apt_result is succeeded
+
+    - name: Start Docker on boot
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the app folder
+      file:
+        path: "{{ app_dir }}/scripts"
+        state: directory
+        mode: "0755"
+
+    - name: Copy compose.yaml
+      copy:
+        src: "{{ repo_dir }}/compose.yaml"
+        dest: "{{ app_dir }}/compose.yaml"
+        mode: "0644"
+
+    - name: Copy the .env secrets file
+      copy:
+        src: "{{ repo_dir }}/.env"
+        dest: "{{ app_dir }}/.env"
+        mode: "0600"
+
+    - name: Pull the images from Docker Hub
+      command: docker compose pull
+      args:
+        chdir: "{{ app_dir }}"
+      environment: &compose_env
+        DOCKERHUB_USR: "{{ dockerhub_user }}"
+        IMAGE_TAG: "{{ image_tag }}"
+        APP_PORT: "80"
+        CLIENT_URL: "{{ app_url }}"
+
+    - name: Start / update the containers
+      command: docker compose up -d --no-build --remove-orphans --wait --wait-timeout 300
+      args:
+        chdir: "{{ app_dir }}"
+      environment: *compose_env
+
+    - name: Remove old unused images
+      command: docker image prune -f
+      changed_when: false
+
+    - name: Show running containers
+      command: docker compose ps
+      args:
+        chdir: "{{ app_dir }}"
+      environment: *compose_env
+      register: ps_out
+      changed_when: false
+
+    - name: Print status
+      debug:
+        var: ps_out.stdout_lines

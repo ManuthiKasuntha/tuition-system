@@ -4,3 +4,10 @@ dist/
 server/uploads/*
 !server/uploads/.gitkeep
 *.log
+
+# Terraform / Ansible
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/.terraform.lock.hcl
+terraform/id_rsa.pub
+ansible/inventory.ini
