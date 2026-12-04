@@ -6,5 +6,5 @@
 client
 server/uploads
 *.log
-Jenkinsfile
+Jenkinsfile*
 docs

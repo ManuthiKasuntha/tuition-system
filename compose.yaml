@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
-    image: tuition-system-backend:latest
+    image: ${DOCKERHUB_USR:-local}/tuition-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       PORT: 5000
@@ -44,7 +44,7 @@ services:
   frontend:
     build:
       context: ./client
-    image: tuition-system-frontend:latest
+    image: ${DOCKERHUB_USR:-local}/tuition-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:
       - "${APP_PORT:-3000}:80"

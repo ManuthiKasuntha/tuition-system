@@ -1,5 +1,6 @@
+// CI pipeline: build -> test -> push images to Docker Hub -> trigger CD
 pipeline {
-    agent any
+    agent { label 'rootless-docker' }
 
     options {
         timestamps()
@@ -9,8 +10,10 @@ pipeline {
     }
 
     environment {
+        DOCKERHUB         = credentials('dockerhub-creds')   // gives DOCKERHUB_USR and DOCKERHUB_PSW
         ENV_CREDENTIAL_ID = 'tuition-system-env'
-        PROD_PROJECT      = 'tuition-system'
+        CD_JOB            = 'tuition-cd'
+        IMAGE_TAG         = "${env.BUILD_NUMBER}"
         TEST_PROJECT      = 'tuition-ci'
         TEST_PORT         = '3001'
         COMPOSE_ANSI      = 'never'
@@ -27,9 +30,10 @@ pipeline {
         stage('Validate') {
             steps {
                 sh '''
+                    whoami
+                    docker context show
                     docker --version
                     docker compose version
-                    curl --version | head -1
                 '''
                 withCredentials([file(credentialsId: env.ENV_CREDENTIAL_ID, variable: 'ENV_FILE')]) {
                     sh 'install -m 600 "$ENV_FILE" .env'
@@ -42,9 +46,12 @@ pipeline {
             }
         }
 
-        stage('Build') {
+        stage('Build Images') {
             steps {
-                sh 'docker compose build --pull'
+                sh '''
+                    docker compose build --pull
+                    docker images | grep "$DOCKERHUB_USR/tuition-"
+                '''
             }
         }
 
@@ -60,39 +67,36 @@ pipeline {
                     sh 'docker compose -p "$TEST_PROJECT" logs --tail=100 || true'
                 }
                 always {
-                    // Test stack only - never use down -v on production
                     sh 'APP_PORT=$TEST_PORT docker compose -p "$TEST_PROJECT" down -v --remove-orphans || true'
                 }
             }
         }
 
-        stage('Deploy') {
+        stage('Push to Docker Hub') {
             steps {
-                sh 'docker compose -p "$PROD_PROJECT" up -d --no-build --remove-orphans --wait --wait-timeout 180'
+                sh '''
+                        echo "$DOCKERHUB_PSW" | docker login -u "$DOCKERHUB_USR" --password-stdin
+                        for svc in backend frontend; do
+                            docker push "$DOCKERHUB_USR/tuition-$svc:$IMAGE_TAG"
+                            docker tag  "$DOCKERHUB_USR/tuition-$svc:$IMAGE_TAG" "$DOCKERHUB_USR/tuition-$svc:latest"
+                            docker push "$DOCKERHUB_USR/tuition-$svc:latest"
+                        done
+                    '''
             }
         }
 
-        stage('Verify') {
+        stage('Trigger CD') {
             steps {
-                sh '''
-                    docker compose -p "$PROD_PROJECT" ps
-                    APP_PORT=$(grep -E '^APP_PORT=' .env | cut -d= -f2)
-                    bash scripts/smoke-test.sh "http://localhost:${APP_PORT:-3000}"
-                '''
+                build job: env.CD_JOB, wait: false,
+                      parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)]
             }
         }
     }
 
     post {
-        success {
-            echo 'Pipeline succeeded: TuitionHub is deployed and healthy.'
-        }
-        failure {
-            echo 'Pipeline failed.'
-            sh 'docker ps -a --filter "label=com.docker.compose.project=$PROD_PROJECT" || true'
-        }
+        success { echo "CI passed: images pushed with tag ${env.IMAGE_TAG}" }
         cleanup {
-            sh 'rm -f .env; docker image prune -f > /dev/null || true'
+            sh 'docker logout || true; rm -f .env; docker image prune -f > /dev/null || true'
         }
     }
 }

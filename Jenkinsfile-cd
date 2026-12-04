@@ -1,0 +1,69 @@
+// CD pipeline: pull the images CI pushed to Docker Hub -> deploy -> verify
+pipeline {
+    agent { label 'rootless-docker' }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+    }
+
+    parameters {
+        string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Docker image tag to deploy (CI build number)')
+    }
+
+    environment {
+        DOCKERHUB         = credentials('dockerhub-creds')   // gives DOCKERHUB_USR and DOCKERHUB_PSW
+        ENV_CREDENTIAL_ID = 'tuition-system-env'
+        PROD_PROJECT      = 'tuition-system'
+        COMPOSE_ANSI      = 'never'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                withCredentials([file(credentialsId: env.ENV_CREDENTIAL_ID, variable: 'ENV_FILE')]) {
+                    sh 'install -m 600 "$ENV_FILE" .env'
+                }
+            }
+        }
+
+        stage('Pull Images') {
+            steps {
+                sh '''
+                    echo "Deploying tag: $IMAGE_TAG"
+                    docker compose -p "$PROD_PROJECT" pull backend frontend
+                    docker compose -p "$PROD_PROJECT" pull mysql
+                '''
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh 'docker compose -p "$PROD_PROJECT" up -d --no-build --remove-orphans --wait --wait-timeout 180'
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                sh '''
+                    docker compose -p "$PROD_PROJECT" ps
+                    APP_PORT=$(grep -E '^APP_PORT=' .env | cut -d= -f2)
+                    bash scripts/smoke-test.sh "http://localhost:${APP_PORT:-3000}"
+                '''
+            }
+        }
+    }
+
+    post {
+        success { echo "Deployed tag ${params.IMAGE_TAG}. Open http://localhost:3000" }
+        failure {
+            sh 'docker compose -p "$PROD_PROJECT" logs --tail=100 || true'
+        }
+        cleanup {
+            sh 'rm -f .env'
+        }
+    }
+}
