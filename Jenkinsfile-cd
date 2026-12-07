@@ -13,6 +13,8 @@ pipeline {
     parameters {
         string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Docker image tag to deploy (CI build number)')
         booleanParam(name: 'DESTROY', defaultValue: false, description: 'Tick to DELETE the Azure VM and everything in it')
+        string(name: 'VM_SIZE', defaultValue: '', description: 'Optional: Azure VM size, e.g. Standard_B2ms (empty = value in terraform/main.tf)')
+        string(name: 'LOCATION', defaultValue: '', description: 'Optional: Azure region, e.g. malaysiawest (empty = value in terraform/main.tf)')
     }
 
     environment {
@@ -61,6 +63,8 @@ pipeline {
                     sh '''
                     export PATH="$HOME/bin:$HOME/ansible-venv/bin:$HOME/.local/bin:$PATH"
                         export ARM_CLIENT_ID="$AZURE_SP_USR" ARM_CLIENT_SECRET="$AZURE_SP_PSW"
+                        if [ -n "$VM_SIZE" ]; then export TF_VAR_vm_size="$VM_SIZE"; fi
+                        if [ -n "$LOCATION" ]; then export TF_VAR_location="$LOCATION"; fi
                         cd terraform
                         ssh-keygen -y -f "$SSH_KEY" > id_rsa.pub
                         terraform init -input=false -backend-config="path=$HOME/tfstate/tuition-system.tfstate"

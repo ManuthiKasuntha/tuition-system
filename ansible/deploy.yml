@@ -18,6 +18,31 @@
       changed_when: false
       failed_when: false
 
+    # The free-tier VM (B2ats_v2) has only 1 GB RAM, so add 2 GB swap
+    - name: Create a 2 GB swap file (only once)
+      command: fallocate -l 2G /swapfile
+      args:
+        creates: /swapfile
+      register: swap_created
+
+    - name: Secure the swap file
+      file:
+        path: /swapfile
+        mode: "0600"
+
+    - name: Format the swap file
+      command: mkswap /swapfile
+      when: swap_created.changed
+
+    - name: Turn swap on
+      shell: swapon --show | grep -q /swapfile || swapon /swapfile
+      changed_when: false
+
+    - name: Keep swap on after reboot
+      lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+
     - name: Install Docker and the Compose plugin
       apt:
         name:

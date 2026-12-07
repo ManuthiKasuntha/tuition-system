@@ -33,8 +33,9 @@ variable "location" {
 }
 
 variable "vm_size" {
-  type    = string
-  default = "Standard_B2s"
+  description = "Free tier for Azure for Students: 750 h/month of Standard_B2ats_v2 (2 vCPU AMD, 1 GiB RAM)"
+  type        = string
+  default     = "Standard_B2ats_v2"
 }
 
 variable "admin_username" {
@@ -142,10 +143,11 @@ resource "azurerm_linux_virtual_machine" "vm" {
     public_key = file(var.ssh_public_key_path)
   }
 
+  # Free tier: 64 GB P6 Premium SSD
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "Standard_LRS"
-    disk_size_gb         = 30
+    storage_account_type = "Premium_LRS"
+    disk_size_gb         = 64
   }
 
   source_image_reference {
