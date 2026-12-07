@@ -29,7 +29,7 @@ provider "azurerm" {
 variable "location" {
   description = "Azure region (Azure for Students only allows some regions)"
   type        = string
-  default     = "southeastasia"
+  default     = "eastasia"
 }
 
 variable "vm_size" {
